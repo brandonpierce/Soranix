@@ -8,7 +8,6 @@ const { execFileSync } = require('child_process');
 const ROOT = __dirname;
 const OUT = path.join(ROOT, 'release', 'Soranix');
 const DIST = path.join(ROOT, 'node_modules', 'electron', 'dist');
-const RCEDIT = path.join(ROOT, 'node_modules', 'rcedit', 'bin', 'rcedit-x64.exe');
 const APP_FILES = ['main.js', 'preload.js', 'index.html', 'app.js', 'ytm.js', 'navidrome.js', 'navidrome-main.js', 'ytm-bridge.js', 'ytm-preload.js', 'eq-frame.js', 'spw-preload.js', 'skin.js', 'versions.js', 'style.css', 'manifest.json', 'downloads.js', 'import-dl.js', 'spf.js', 'local.js', 'local-tags.js', 'chat.js'];
 const pkg = require('./package.json');
 
@@ -40,23 +39,36 @@ fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({
 }, null, 2));
 
 step('Setting the icon and name on Soranix.exe');
-execFileSync(RCEDIT, [path.join(OUT, 'Soranix.exe'),
-  '--set-icon', path.join(ROOT, 'icons', 'soranix.ico'),
-  '--set-version-string', 'ProductName', 'Soranix',
-  '--set-version-string', 'FileDescription', 'Soranix',
-  '--set-version-string', 'InternalName', 'Soranix',
-  '--set-version-string', 'OriginalFilename', 'Soranix.exe',
-  '--set-version-string', 'CompanyName', 'Soranix',
-  '--set-version-string', 'LegalCopyright', '',
-  '--set-file-version', pkg.version, '--set-product-version', pkg.version,
-], { stdio: 'inherit' });
+// resedit edits the exe's resources in JavaScript (rcedit, the old way, is deprecated).
+// It's an ES module, so it's loaded with import(); the rest of the build waits for it.
+(async () => {
+  const ResEdit = await import('resedit');
+  const exePath = path.join(OUT, 'Soranix.exe');
+  const exe = ResEdit.NtExecutable.from(fs.readFileSync(exePath));
+  const res = ResEdit.NtExecutableResource.from(exe);
+  const lang = 1033; // en-US, the language Electron's own icon and strings use
+  const icon = ResEdit.Data.IconFile.from(fs.readFileSync(path.join(ROOT, 'icons', 'soranix.ico')));
+  const [group] = ResEdit.Resource.IconGroupEntry.fromEntries(res.entries);
+  ResEdit.Resource.IconGroupEntry.replaceIconsForResource(res.entries, group.id, group.lang, icon.icons.map(i => i.data));
+  const [vi] = ResEdit.Resource.VersionInfo.fromEntries(res.entries);
+  vi.setFileVersion(pkg.version, lang);
+  vi.setProductVersion(pkg.version, lang);
+  vi.setStringValues({ lang, codepage: 1200 }, {
+    ProductName: 'Soranix', FileDescription: 'Soranix', InternalName: 'Soranix',
+    OriginalFilename: 'Soranix.exe', CompanyName: 'Soranix', LegalCopyright: '',
+    FileVersion: pkg.version, ProductVersion: pkg.version, // "1.0.345", not "1.0.345.0"
+  });
+  vi.outputToResourceEntries(res.entries);
+  res.outputResource(exe);
+  fs.writeFileSync(exePath, Buffer.from(exe.generate()));
 
-step('Signing for protected playback (castLabs EVS)');
-// must come last: any change to the exe after this breaks the signature
-// (SORANIX_UNSIGNED=1: set only by build-windows.yml when the EVS secrets are missing)
-if (process.env.SORANIX_UNSIGNED === '1')
-  console.warn('::warning::VMP signing SKIPPED (no castLabs EVS account set): Spotify will not play in this Windows build');
-else
-  execFileSync('python', ['-m', 'castlabs_evs.vmp', '-n', 'sign-pkg', OUT], { stdio: 'inherit' });
+  step('Signing for protected playback (castLabs EVS)');
+  // must come last: any change to the exe after this breaks the signature
+  // (SORANIX_UNSIGNED=1: set only by build-windows.yml when the EVS secrets are missing)
+  if (process.env.SORANIX_UNSIGNED === '1')
+    console.warn('::warning::VMP signing SKIPPED (no castLabs EVS account set): Spotify will not play in this Windows build');
+  else
+    execFileSync('python', ['-m', 'castlabs_evs.vmp', '-n', 'sign-pkg', OUT], { stdio: 'inherit' });
 
-console.log('\nDone: ' + path.join(OUT, 'Soranix.exe'));
+  console.log('\nDone: ' + path.join(OUT, 'Soranix.exe'));
+})().catch(e => { console.error(e); process.exit(1); });
