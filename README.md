@@ -296,6 +296,7 @@ powershell -ExecutionPolicy Bypass -File installer\build-msi.ps1   # dist\Sorani
 
 - `npm start` runs the app straight from the source folder.
 - `powershell -ExecutionPolicy Bypass -File publish.ps1 -NotesFile notes.md` publishes a release in one step. It raises the version, builds the exe and MSI, writes the MSI's `.sha256` fingerprint, pushes, and creates the GitHub release that installed copies update from.
+- **Build Windows MSI** (Actions > Run workflow) builds the exe, the MSI and its `.sha256` without publishing anything. Without the EVS secrets (see Mac and Linux below) the build isn't signed, so Spotify won't play in it.
 - Set `SORANIX_DEBUG=1` to open remote debugging on port 9229.
 
 **Mac and Linux:** GitHub Actions builds them (Actions > **Build Mac & Linux** > Run workflow). Tick **Also publish a GitHub Release** to add the `.deb` and AppImage files (and the `.dmg` files, if you also tick **Build for Mac too**) to this version's release. For Spotify to play on Mac, add the castLabs EVS account as the repository secrets `EVS_ACCOUNT_NAME` and `EVS_PASSWD`. On a Mac or Linux machine you can also build locally:
