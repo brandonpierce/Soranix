@@ -72,11 +72,6 @@ jobs:
       - name: Test (start Soranix.exe)
         run: node scripts/smoke-test.js windows-exe release\Soranix\Soranix.exe --gpu-checked
 
-      # anyone can check which commit and workflow built an MSI: gh attestation verify <msi> -R mixooo/Soranix
-      - uses: actions/attest@v4
-        with:
-          subject-path: dist/Soranix-*.msi
-
       - uses: actions/upload-artifact@v7
         with:
           name: Soranix-Windows${{ env.SORANIX_UNSIGNED == '1' && '-unsigned' || '' }}
@@ -85,3 +80,9 @@ jobs:
             dist/Soranix-*.msi.sha256
           if-no-files-found: error
           retention-days: 30
+
+      # after the upload, so a hiccup at Sigstore doesn't lose the MSI (the run still fails)
+      # anyone can check which commit and workflow built an MSI: gh attestation verify <msi> -R mixooo/Soranix
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/Soranix-*.msi
