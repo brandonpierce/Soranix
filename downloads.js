@@ -150,6 +150,10 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
     if (n.length > 150) n = n.slice(0, 150).trim();
     return !n ? 'Untitled' : RESERVED.test(n) ? '_' + n : n;
   };
+  // a song's file name (without its extension): the same for downloading and for the playlist
+  const baseOf = it => safeName(`${it.artist || 'Unknown artist'} - ${it.title || it.id || 'Untitled'}`);
+  // (Mac and Windows don't tell "Song" from "song", nor the two ways to write an accented letter)
+  const sameName = n => n.normalize('NFC').toLowerCase();
   const isUnder = (child, parent) => { const r = path.relative(parent, child); return !!r && !r.startsWith('..') && !path.isAbsolute(r); };
 
   // ---------------------------------------------------------------- one song
@@ -170,6 +174,10 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
   // SoundCloud: the artist's own file when they allow downloads (yt-dlp's "download" format) comes
   // in whatever they uploaded (WAV, FLAC, AIFF, MP3...) and is kept as it is
   const ORIGINAL_EXTS = ['flac', 'wav', 'aiff', 'aif', 'mp3', 'm4a', 'ogg', 'opus'];
+  // what else can be in a download folder (the playlist, half-done files, pictures, lyrics...);
+  // a song saved twice in different kinds: the playlist takes the first kind of AUDIO_EXTS
+  const NOT_SONGS = /^\.(m3u8?|part|jpe?g|png|webp|gif|txt|lrc|nfo|cue|log|json|srt|vtt)$/i;
+  const AUDIO_EXTS = ['m4a', 'mp3', 'flac', 'wav', 'aiff', 'aif', 'ogg', 'opus'];
   const TAGGABLE = new Set(['mp3', 'm4a', 'flac']);
   // Your SoundCloud login goes to yt-dlp in a cookie file (never on its command line, where other
   // programs could read it), only for SoundCloud songs, in a folder of its own that's deleted
@@ -188,7 +196,7 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
   async function ndSong(job, it, i, say) {
     const f = await require('./navidrome-main.js').fileFor(it.nd);
     const ext = /^[a-z0-9]{2,5}$/.test(f.suffix) ? f.suffix : 'audio';
-    const file = safeName(`${it.artist || 'Unknown artist'} - ${it.title || 'Untitled'}`) + '.' + ext;
+    const file = baseOf(it) + '.' + ext;
     const final = path.join(job.dir, file);
     if (fs.existsSync(final)) { job.files[i] = { file, it }; return say({ state: 'exists' }); }
     say({ state: 'downloading', pct: 0 });
@@ -219,7 +227,7 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
       catch (e) { return say({ state: job.cancelled ? 'cancelled' : 'error', error: String(e?.message || e) }); }
     }
     const ext = job.format === 'mp3' ? 'mp3' : 'm4a';
-    const base = safeName(`${it.artist || 'Unknown artist'} - ${it.title || it.id || 'Untitled'}`);
+    const base = baseOf(it);
     const page = it.sc || 'https://www.youtube.com/watch?v=' + it.id;
     const original = !!(it.sc && job.original);
     // already in the folder (with an original file: in any of the kinds it can be)
@@ -310,10 +318,25 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
     };
     await Promise.all([worker(), worker()]);   // two songs at a time
     for (let i = next; i < job.items.length; i++) send({ type: 'song', job: job.id, i, state: 'cancelled' });
-    // the .m3u8 playlist: every song of the list that's in the folder, in the list's order
+    // the .m3u8 playlist: every song of the list that's in the folder, in the list's order: this
+    // download's and earlier ones' (some songs at a time, another format), so it's never cut short
     let m3u = '';
     if (job.m3u && job.name && !job.cancelled) {
-      const done = job.files.filter(Boolean);
+      const mine = new Map(job.files.filter(Boolean).map(x => [sameName(path.parse(x.file).name), x]));
+      const inDir = new Map(), rank = e => { const r = AUDIO_EXTS.indexOf(e.slice(1).toLowerCase()); return r < 0 ? 99 : r; };
+      try {
+        for (const f of fs.readdirSync(job.dir)) {
+          const { name, ext } = path.parse(f), k = sameName(name), had = inDir.get(k);
+          if (/^\.[a-z0-9]{2,5}$/i.test(ext) && !NOT_SONGS.test(ext) && (!had || rank(ext) < rank(path.extname(had)))) inDir.set(k, f);
+        }
+      } catch {}
+      const seen = new Set(), done = [];
+      for (const it of job.list) {
+        const k = sameName(baseOf(it));
+        const x = mine.get(k) || (inDir.has(k) ? { file: inDir.get(k), it } : null);
+        if (x && !seen.has(x.file)) { seen.add(x.file); done.push(x); }
+      }
+      for (const x of job.files) if (x && !seen.has(x.file)) { seen.add(x.file); done.push(x); }
       if (done.length) {
         m3u = safeName(job.name) + '.m3u8';
         const body = '#EXTM3U\n' + done.map(({ file, it }) => `#EXTINF:${Math.round((it.dur || 0) / 1000) || -1},${it.artist} - ${it.title}\n${file}`).join('\n') + '\n';
@@ -327,6 +350,7 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
   let jobN = 0;
   async function start(d) {
     const s = v => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 300);
+    const dur = v => (Number.isFinite(+v) ? Math.max(0, +v) : 0);
     const ND_ID = /^[\w-]{1,64}$/;
     // (only Navidrome songs: no yt-dlp or ffmpeg needed)
     const onlyNd = (Array.isArray(d?.items) ? d.items : []).every(x => ND_ID.test(String(x?.nd || '')));
@@ -336,15 +360,18 @@ module.exports = function setupDownloads({ ipcMain, app, shell, getWin, scLogin 
     const SC_PAGE = /^https:\/\/soundcloud\.com\/[\w%.~-]+\/[\w%.~-]+(\/s-[\w-]+)?$/;
     const items = (Array.isArray(d?.items) ? d.items : []).filter(x => /^[\w-]{11}$/.test(String(x?.id || '')) || SC_PAGE.test(String(x?.sc || '')) || ND_ID.test(String(x?.nd || ''))).slice(0, 5000).map(x => ({
       id: /^[\w-]{11}$/.test(String(x.id || '')) ? String(x.id) : '', sc: SC_PAGE.test(String(x.sc || '')) ? String(x.sc) : '', nd: ND_ID.test(String(x.nd || '')) ? String(x.nd) : '', title: s(x.title), artist: s(x.artist), albumArtist: s(x.albumArtist), album: s(x.album), n: Math.max(0, Math.floor(+x.n || 0)),
-      dur: Math.max(0, +x.dur || 0), cover: /^https:\/\//i.test(String(x.cover || '')) ? String(x.cover).slice(0, 2000) : '',
+      dur: dur(x.dur), cover: /^https:\/\//i.test(String(x.cover || '')) ? String(x.cover).slice(0, 2000) : '',
       genre: s(x.genre).slice(0, 80), year: /^\d{4}$/.test(String(x.year || '')) ? String(x.year) : '', orig: !!x.orig,
     }));
     if (!items.length) throw new Error('no songs to download');
     const name = s(d?.name);
+    // the whole list in its order (songs not ticked this time too), for the playlist
+    const list = (Array.isArray(d?.list) ? d.list : items).slice(0, 5000).map(x => ({ id: /^[\w-]{11}$/.test(String(x?.id || '')) ? String(x.id) : '',
+      title: s(x?.title), artist: s(x?.artist), dur: dur(x?.dur) }));
     const root = SET.folder;
     const dir = name ? path.join(root, safeName(name)) : root;
     fs.mkdirSync(dir, { recursive: true });
-    const job = { id: ++jobN, items, name, dir, ff, format: SET.format, m3u: !!SET.m3u, original: SET.original !== false, files: [], cancelled: false, kids: new Set() };
+    const job = { id: ++jobN, items, list, name, dir, ff, format: SET.format, m3u: !!SET.m3u, original: SET.original !== false, files: [], cancelled: false, kids: new Set() };
     jobs.set(job.id, job);
     setImmediate(() => runJob(job));
     return { job: job.id, dir };

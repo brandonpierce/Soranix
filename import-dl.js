@@ -445,7 +445,8 @@ async function downloadSongs(tracks, name = '') {
       if (noSpotify) say("Spotify covers need Soranix's Spotify web session (Spotify sign-in): YouTube Music's pictures are used.");
       else if (notFound) say(`${notFound} not found on Spotify: YouTube Music's picture is used for ${notFound === 1 ? 'it' : 'those'}.`);
       const r = await window.desktop.dl('start', { name, items: go.map(it => ({ id: it.id, sc: it.sc, nd: it.nd, title: it.title, artist: it.artist, album: it.album, dur: it.dur, n: it.i + 1,
-        cover: it.cover || idlCover(it.t), genre: it.genre, year: it.year, orig: !!it.t.scOriginal })) });
+        cover: it.cover || idlCover(it.t), genre: it.genre, year: it.year, orig: !!it.t.scOriginal })),
+        list: items.map(it => ({ id: it.id, title: it.title, artist: it.artist, dur: it.dur })) });
       job = r.job;
       for (const m of early.splice(0)) onDl(m);
     } catch (e) {
